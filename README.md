@@ -51,5 +51,7 @@ For a container deployment, add the clone step to the image build. Then deploy t
 - The depth of each object comes from a default value for its label.
 - All boxes align with the walls. The nodes do not find the rotation of an object.
 - The vision model can miss objects or give them incorrect labels.
+- The layout node removes duplicate boxes. If one label occurs more than 8 times, the node keeps one box.
+- Examine the `report` output. A removed duplicate can be a real object.
 - An object that crosses the left or right image edge can appear two times.
 - The nodes do not make prop images or prop captions.

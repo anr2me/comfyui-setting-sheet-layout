@@ -32,14 +32,32 @@ TYPES = [
 
 DETECT_PROMPT = (
     "This is a 360 degree equirectangular image of one room. Locate the door, "
-    "each window, each piece of furniture and each object, including small and "
-    "partly hidden objects. Give one entry for each object. Use short labels. "
-    'Output only JSON: [{"label": "...", "bbox_2d": [x1, y1, x2, y2]}]'
+    "each window, each piece of furniture and each object, including objects "
+    "under tables and behind boards, such as crates, trunks, chests and baskets. "
+    "Give a stack or group of the same small objects as ONE box. Never repeat an "
+    'entry. Use short labels. Output only JSON: [{"label": "...", '
+    '"bbox_2d": [x1, y1, x2, y2]}]'
 )
+
+# A label with more entries than this comes from a repetition loop.
+LOOP_LIMIT = 8
+
+
+def overlap(a, b):
+    """Intersection over union of two boxes."""
+    w = min(a[2], b[2]) - max(a[0], b[0])
+    h = min(a[3], b[3]) - max(a[1], b[1])
+    if w <= 0 or h <= 0:
+        return 0.0
+    inter = w * h
+    return inter / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter)
 
 
 def parse(text):
-    """Read label and bbox_2d pairs. Cut-off replies still give complete entries."""
+    """Read label and bbox_2d pairs. Cut-off replies still give complete entries.
+
+    Duplicate boxes are removed. A label that repeats in a loop keeps one box.
+    """
     found = []
     for block in re.findall(r"\{[^{}]*\}", text):
         label = re.search(r'"(?:label|name)"\s*:\s*"([^"]+)"', block)
@@ -52,7 +70,16 @@ def parse(text):
             continue
         if x2 > x1 and y2 > y1:
             found.append((label.group(1).lower(), (x1, y1, x2, y2)))
-    return found
+    labels = [label for label, _ in found]
+    kept = []
+    for label, box in found:
+        if labels.count(label) > LOOP_LIMIT and any(k == label for k, _ in kept):
+            continue
+        # The same box twice, also with two names (for example, chest and trunk).
+        if any(overlap(box, other) > (0.5 if k == label else 0.9) for k, other in kept):
+            continue
+        kept.append((label, box))
+    return kept
 
 
 def classify(label):
