@@ -1,0 +1,265 @@
+"""Turn boxes on a 360 image into a floor plan and a 360 line layout (NumPy only)."""
+import math
+import re
+import zlib
+
+import numpy as np
+
+# label keyword: (kind, default depth in m, RGB). The first match wins.
+TYPES = [
+    ("door", ("door", 0.05, (110, 70, 40))),
+    ("window", ("window", 0.05, (190, 224, 242))),
+    ("globe", ("item", 0.30, (77, 140, 180))),
+    ("lantern", ("item", 0.18, (240, 190, 50))),
+    ("book", ("item", 0.25, (46, 92, 76))),
+    ("tool chest", ("floor", 0.45, (190, 25, 20))),
+    ("chest", ("floor", 0.45, (190, 25, 20))),
+    ("trunk", ("floor", 0.50, (165, 72, 22))),
+    ("crate", ("floor", 0.45, (215, 178, 108))),
+    ("basket", ("floor", 0.45, (205, 165, 65))),
+    ("stool", ("legs", 0.35, (105, 42, 20))),
+    ("chair", ("legs", 0.45, (105, 60, 30))),
+    ("workbench", ("surface", 0.60, (204, 158, 102))),
+    ("bench", ("surface", 0.55, (204, 158, 102))),
+    ("desk", ("surface", 0.65, (115, 61, 36))),
+    ("table", ("surface", 0.80, (120, 86, 52))),
+    ("easel", ("floor", 0.08, (235, 227, 205))),
+    ("board", ("floor", 0.08, (235, 227, 205))),
+    ("clock", ("floor", 0.35, (82, 38, 20))),
+    ("shelf", ("floor", 0.35, (125, 85, 50))),
+    ("cabinet", ("floor", 0.50, (125, 85, 50))),
+]
+
+DETECT_PROMPT = (
+    "This is a 360 degree equirectangular image of one room. Locate the door, "
+    "each window, each piece of furniture and each object, including small and "
+    "partly hidden objects. Give one entry for each object. Use short labels. "
+    'Output only JSON: [{"label": "...", "bbox_2d": [x1, y1, x2, y2]}]'
+)
+
+
+def parse(text):
+    """Read label and bbox_2d pairs. Cut-off replies still give complete entries."""
+    found = []
+    for block in re.findall(r"\{[^{}]*\}", text):
+        label = re.search(r'"(?:label|name)"\s*:\s*"([^"]+)"', block)
+        box = re.search(r'"bbox_2d"\s*:\s*\[([^\]]+)\]', block)
+        if not (label and box):
+            continue
+        try:
+            x1, y1, x2, y2 = [float(v) for v in box.group(1).split(",")]
+        except ValueError:
+            continue
+        if x2 > x1 and y2 > y1:
+            found.append((label.group(1).lower(), (x1, y1, x2, y2)))
+    return found
+
+
+def classify(label):
+    for key, value in TYPES:
+        if key in label:
+            return value
+    h = zlib.crc32(label.encode())
+    return ("floor", 0.4, (90 + h % 120, 90 + (h >> 8) % 120, 90 + (h >> 16) % 120))
+
+
+def wall_hit(az, half_w, half_d):
+    """Horizontal distance to the wall, and the wall name, for one direction."""
+    sx, sy = math.sin(az), math.cos(az)
+    tx = half_w / abs(sx) if abs(sx) > 1e-9 else math.inf
+    ty = half_d / abs(sy) if abs(sy) > 1e-9 else math.inf
+    if tx < ty:
+        return tx, "east" if sx > 0 else "west"
+    return ty, "north" if sy > 0 else "south"
+
+
+def solve(detections, room_w=4.0, room_d=5.0, room_h=3.0, cam_h=1.6):
+    """Convert image boxes (0-1000) to room boxes in metres."""
+    hw, hd = room_w / 2, room_d / 2
+    objects, hosts = [], []
+    ordered = sorted(detections, key=lambda d: classify(d[0])[0] == "item")
+    for label, (x1, y1, x2, y2) in ordered:
+        kind, depth, color = classify(label)
+        az = ((x1 + x2) / 2000 - 0.5) * 2 * math.pi
+        span = min((x2 - x1) / 1000 * 2 * math.pi, 2.4)
+        el_top = (0.5 - y1 / 1000) * math.pi
+        el_bot = (0.5 - y2 / 1000) * math.pi
+        wall_d, wall = wall_hit(az, hw, hd)
+        base = 0.0
+        # A box fully above eye level hangs on a wall (for example, a wall clock).
+        if kind == "floor" and el_bot > 0.02:
+            kind = "wall"
+        if kind in ("door", "window", "wall"):
+            dist = wall_d
+            width = 2 * dist * math.tan(span / 2)
+            z0 = 0.0 if kind == "door" else max(0.0, cam_h + dist * math.tan(el_bot))
+            z1 = min(room_h, cam_h + dist * math.tan(el_top))
+            along = dist * math.sin(az) if wall in ("north", "south") else dist * math.cos(az)
+            limit = hw if wall in ("north", "south") else hd
+            a0, a1 = max(-limit, along - width / 2), min(limit, along + width / 2)
+            if wall in ("north", "south"):
+                y = hd if wall == "north" else -hd
+                lo, hi = (a0, y - 0.03, z0), (a1, y + 0.03, z1)
+            else:
+                x = hw if wall == "east" else -hw
+                lo, hi = (x - 0.03, a0, z0), (x + 0.03, a1, z1)
+        else:
+            if kind == "item":
+                u, v = (x1 + x2) / 2, y2
+                for host in hosts:
+                    hx1, hy1, hx2, hy2 = host["box"]
+                    if hx1 <= u <= hx2 and hy1 - 40 <= v <= hy2:
+                        base = host["hi"][2]
+                        break
+            if el_bot < -0.02 and base < cam_h:
+                near = (cam_h - base) / math.tan(-el_bot)
+            else:
+                near = wall_d - depth
+            near = max(0.3, min(near, wall_d - min(depth, 0.1)))
+            dist = near + depth / 2
+            width = max(0.08, min(2 * dist * math.tan(span / 2), room_w * 0.6))
+            top = cam_h + near * math.tan(el_top)
+            top = max(base + 0.1, min(top, room_h))
+            cx, cy = dist * math.sin(az), dist * math.cos(az)
+            # A box aligned with the walls, with its width across the view.
+            if abs(math.sin(az)) > abs(math.cos(az)):
+                sx, sy = depth, width
+            else:
+                sx, sy = width, depth
+            cx = max(-hw + sx / 2, min(cx, hw - sx / 2))
+            cy = max(-hd + sy / 2, min(cy, hd - sy / 2))
+            lo = (cx - sx / 2, cy - sy / 2, base)
+            hi = (cx + sx / 2, cy + sy / 2, top)
+        obj = dict(label=label, kind=kind, color=color, lo=lo, hi=hi,
+                   wall=wall, box=(x1, y1, x2, y2))
+        objects.append(obj)
+        if kind == "surface":
+            hosts.append(obj)
+    return objects
+
+
+def parts(obj):
+    """Split an object into solid boxes. Tables get a top and legs."""
+    lo, hi = obj["lo"], obj["hi"]
+    if obj["kind"] not in ("surface", "legs"):
+        return [(lo, hi)]
+    top = hi[2] - 0.08
+    out = [((lo[0], lo[1], top), hi)]
+    for x in (lo[0], hi[0] - 0.06):
+        for y in (lo[1], hi[1] - 0.06):
+            out.append(((x, y, lo[2]), (x + 0.06, y + 0.06, top)))
+    return out
+
+
+def render_360(objects, room_w=4.0, room_d=5.0, room_h=3.0, cam_h=1.6,
+               width=1280, height=640):
+    """White edges on black, in equirectangular projection. Image centre = north."""
+    az = ((np.arange(width) + 0.5) / width - 0.5) * 2 * np.pi
+    el = (0.5 - (np.arange(height) + 0.5) / height) * np.pi
+    az, el = np.meshgrid(az, el)
+    rd = np.stack([np.cos(el) * np.sin(az), np.cos(el) * np.cos(az), np.sin(el)], -1)
+    rd[np.abs(rd) < 1e-9] = 1e-9
+    ro = np.array([0.0, 0.0, cam_h])
+    lo = np.array([-room_w / 2, -room_d / 2, 0.0])
+    hi = np.array([room_w / 2, room_d / 2, room_h])
+    exits = np.maximum((lo - ro) / rd, (hi - ro) / rd)
+    best = exits.min(-1)
+    axis = exits.argmin(-1)
+    ids = axis * 2 + (np.take_along_axis(rd, axis[..., None], -1)[..., 0] > 0)
+    number = 10
+    for obj in objects:
+        for a, b in parts(obj):
+            t0, t1 = (np.array(a) - ro) / rd, (np.array(b) - ro) / rd
+            near, far = np.minimum(t0, t1).max(-1), np.maximum(t0, t1).min(-1)
+            # Wall objects sit on the wall plane, so allow a small margin.
+            margin = 0.05 if obj["kind"] in ("door", "window", "wall") else 0.0
+            hit = (near <= far) & (near > 0) & (near < best + margin)
+            face = np.minimum(t0, t1).argmax(-1)
+            ids = np.where(hit, number + face, ids)
+            best = np.where(hit, near, best)
+            number += 3
+    edge = (ids != np.roll(ids, 1, 1))
+    edge[1:] |= ids[1:] != ids[:-1]
+    edge[:, 1:] |= edge[:, :-1].copy()
+    return np.repeat((edge * 255).astype(np.uint8)[..., None], 3, -1)
+
+
+def render_plan(objects, room_w=4.0, room_d=5.0, width=512, height=640):
+    """Colored top-down plan. North is at the top."""
+    scale = min(width / (room_w + 0.4), height / (room_d + 0.4))
+    x = (np.arange(width) + 0.5 - width / 2) / scale
+    y = (height / 2 - np.arange(height) - 0.5) / scale
+    x, y = np.meshgrid(x, y)
+    img = np.full((height, width, 3), 255.0)
+    hw, hd = room_w / 2, room_d / 2
+    img[(np.abs(x) < hw + 0.1) & (np.abs(y) < hd + 0.1)] = (52, 102, 102)
+    img[(np.abs(x) < hw) & (np.abs(y) < hd)] = (158, 107, 61)
+    line = 1.2 / scale
+    ink = (30, 18, 10)
+
+    def rect(lo, hi, color, alpha=1.0):
+        d = np.maximum(np.maximum(lo[0] - x, x - hi[0]), np.maximum(lo[1] - y, y - hi[1]))
+        img[d < 0] = img[d < 0] * (1 - alpha) + np.array(color) * alpha
+        img[np.abs(d) < line] = ink
+
+    floor = [o for o in objects if o["kind"] not in ("door", "window", "wall")]
+    floor.sort(key=lambda o: o["hi"][2])
+    for obj in floor:
+        rect(obj["lo"], obj["hi"], obj["color"])
+    # Draw objects that a table top hides again, so they stay visible.
+    for obj in floor:
+        for top in floor:
+            if top["kind"] == "surface" and obj is not top and obj["hi"][2] <= top["hi"][2] \
+                    and obj["lo"][0] < top["hi"][0] and obj["hi"][0] > top["lo"][0] \
+                    and obj["lo"][1] < top["hi"][1] and obj["hi"][1] > top["lo"][1]:
+                rect(obj["lo"], obj["hi"], obj["color"], 0.85)
+                break
+    for obj in objects:
+        lo, hi, wall = obj["lo"], obj["hi"], obj["wall"]
+        across = wall in ("north", "south")
+        if obj["kind"] in ("window", "wall"):
+            grow = (0.0, 0.05) if across else (0.05, 0.0)
+            rect((lo[0] - grow[0], lo[1] - grow[1]), (hi[0] + grow[0], hi[1] + grow[1]),
+                 obj["color"])
+        elif obj["kind"] == "door":
+            if across:
+                wy = hd if wall == "north" else -hd
+                size, inward = hi[0] - lo[0], -1 if wall == "north" else 1
+                img[(x > lo[0]) & (x < hi[0]) & (np.abs(y - wy) < 0.11)
+                    & ((y - wy) * inward <= 0)] = 255
+                hinge = (hi[0], wy)
+                leaf = (np.abs(x - hinge[0]) < line) & ((y - wy) * inward > 0) \
+                    & (np.abs(y - wy) < size)
+                quad = (x <= hinge[0]) & ((y - wy) * inward >= 0)
+            else:
+                wx = hw if wall == "east" else -hw
+                size, inward = hi[1] - lo[1], -1 if wall == "east" else 1
+                img[(y > lo[1]) & (y < hi[1]) & (np.abs(x - wx) < 0.11)
+                    & ((x - wx) * inward <= 0)] = 255
+                hinge = (wx, hi[1])
+                leaf = (np.abs(y - hinge[1]) < line) & ((x - wx) * inward > 0) \
+                    & (np.abs(x - wx) < size)
+                quad = (y <= hinge[1]) & ((x - wx) * inward >= 0)
+            arc = np.abs(np.hypot(x - hinge[0], y - hinge[1]) - size) < line
+            img[leaf | (arc & quad)] = ink
+    return img.astype(np.uint8)
+
+
+def report(objects):
+    lines = []
+    for o in objects:
+        cx, cy = [(o["lo"][i] + o["hi"][i]) / 2 for i in (0, 1)]
+        lines.append("%s: x=%.2f y=%.2f w=%.2f d=%.2f z=%.2f-%.2f" % (
+            o["label"], cx, cy, o["hi"][0] - o["lo"][0], o["hi"][1] - o["lo"][1],
+            o["lo"][2], o["hi"][2]))
+    return "\n".join(lines)
+
+
+def describe(objects):
+    """Directions for the panorama prompt, from left to right."""
+    names = []
+    for o in sorted(objects, key=lambda o: o["box"][0] + o["box"][2]):
+        u = (o["box"][0] + o["box"][2]) / 2000
+        where = ["far left", "left", "center", "right", "far right"][min(4, int(u * 5))]
+        names.append("%s: %s" % (where, o["label"]))
+    return "; ".join(names)
