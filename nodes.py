@@ -53,11 +53,67 @@ class SettingSheetLayout:
                 layout.describe(objects))
 
 
+class SettingSheetSamBoxes:
+    CATEGORY = "setting sheet"
+    FUNCTION = "run"
+    RETURN_TYPES = ("STRING",)
+    RETURN_NAMES = ("detections",)
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "bboxes": ("BOUNDING_BOX", {"forceInput": True}),
+                "image": ("IMAGE",),
+                "label": ("STRING", {"default": "stool"}),
+                "min_score": ("FLOAT", {"default": 0.6, "min": 0.0, "max": 1.0,
+                                        "step": 0.01}),
+            },
+            "optional": {"previous": ("STRING", {"forceInput": True})},
+        }
+
+    def run(self, bboxes, image, label, min_score, previous=""):
+        _, height, width, _ = image.shape
+        return (layout.from_boxes(bboxes, label, width, height, min_score, previous),)
+
+
+class SettingSheetEdgeMask:
+    CATEGORY = "setting sheet"
+    FUNCTION = "run"
+    RETURN_TYPES = ("MASK",)
+    RETURN_NAMES = ("repaint",)
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "masks": ("MASK",),
+                "inset": ("FLOAT", {"default": 0.01, "min": 0.0, "max": 0.2,
+                                    "step": 0.005}),
+                "expand": ("INT", {"default": 8, "min": 0, "max": 128}),
+            },
+            "optional": {"previous": ("MASK",)},
+        }
+
+    def run(self, masks, inset, expand, previous=None):
+        array = masks.cpu().numpy()
+        if array.ndim == 2:
+            array = array[None]
+        out = layout.edge_mask(array, inset=inset, expand=expand)
+        if previous is not None:
+            out = out | (previous.cpu().numpy()[0] > 0.5)
+        return (torch.from_numpy(out.astype(np.float32)).unsqueeze(0),)
+
+
 NODE_CLASS_MAPPINGS = {
+    "SettingSheetSamBoxes": SettingSheetSamBoxes,
+    "SettingSheetEdgeMask": SettingSheetEdgeMask,
     "SettingSheetDetectPrompt": SettingSheetDetectPrompt,
     "SettingSheetLayout": SettingSheetLayout,
 }
 NODE_DISPLAY_NAME_MAPPINGS = {
+    "SettingSheetSamBoxes": "Setting Sheet SAM Boxes",
+    "SettingSheetEdgeMask": "Setting Sheet Edge Mask",
     "SettingSheetDetectPrompt": "Setting Sheet Detect Prompt",
     "SettingSheetLayout": "Setting Sheet Layout",
 }

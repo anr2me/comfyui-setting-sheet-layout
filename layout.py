@@ -82,6 +82,73 @@ def parse(text):
     return kept
 
 
+# Labels that the plan draws as circles.
+ROUND = ("round", "stool", "barrel", "globe", "basket")
+
+
+def is_round(label):
+    return any(key in label for key in ROUND)
+
+
+def flatten(boxes):
+    """Accept one box, a list of boxes, or a list of lists of boxes."""
+    if isinstance(boxes, dict):
+        return [boxes]
+    return [box for item in (boxes or []) for box in flatten(item)]
+
+
+def from_boxes(boxes, label, width, height, min_score=0.0, previous=""):
+    """Add SAM boxes (pixels) to a detections text (0-1000 coordinates)."""
+    found = parse(previous)
+    number = 0
+    for b in sorted(flatten(boxes), key=lambda b: -b.get("score", 1.0)):
+        if b.get("score", 1.0) < min_score:
+            continue
+        box = (b["x"] * 1000 / width, b["y"] * 1000 / height,
+               (b["x"] + b["width"]) * 1000 / width,
+               (b["y"] + b["height"]) * 1000 / height)
+        if any(overlap(box, other) > 0.8 for _, other in found):
+            continue
+        number += 1
+        found.append(("%s %d" % (label.strip().lower(), number), box))
+    return "[" + ",".join(
+        '{"label":"%s","bbox_2d":[%.1f,%.1f,%.1f,%.1f]}' % ((name,) + box)
+        for name, box in found) + "]"
+
+
+def grow(mask, radius):
+    """Make a boolean mask larger by radius pixels (square shape)."""
+    if radius <= 0:
+        return mask
+    for axis in (0, 1):
+        pad = [(radius + 1, radius) if i == axis else (0, 0) for i in (0, 1)]
+        total = np.cumsum(np.pad(mask.astype(np.int32), pad), axis=axis)
+        size = mask.shape[axis]
+        high = np.take(total, range(2 * radius + 1, 2 * radius + 1 + size), axis)
+        mask = high - np.take(total, range(size), axis) > 0
+    return mask
+
+
+def edge_mask(masks, inset=0.01, margin=3, expand=8):
+    """Mask of the image frame plus each object that touches the frame.
+
+    masks: (count, height, width) array, one object per entry. 1 = repaint.
+    """
+    _, height, width = masks.shape
+    out = np.zeros((height, width), bool)
+    for one in masks > 0.5:
+        if (one[:margin + 1].any() or one[-margin - 1:].any()
+                or one[:, :margin + 1].any() or one[:, -margin - 1:].any()):
+            out |= one
+    out = grow(out, expand)
+    bx, by = int(round(width * inset)), int(round(height * inset))
+    if by:
+        out[:by] = out[-by:] = True
+    if bx:
+        out[:, :bx] = out[:, -bx:] = True
+    return out
+
+
 def classify(label):
     for key, value in TYPES:
         if key in label:
@@ -145,6 +212,10 @@ def solve(detections, room_w=4.0, room_d=5.0, room_h=3.0, cam_h=1.6):
             near = max(0.3, min(near, wall_d - min(depth, 0.1)))
             dist = near + depth / 2
             width = max(0.08, min(2 * dist * math.tan(span / 2), room_w * 0.6))
+            if is_round(label):
+                # The image width gives the diameter.
+                depth = width = max(0.15, min(2 * near * math.tan(span / 2), 3.0))
+                dist = near + depth / 2
             top = cam_h + near * math.tan(el_top)
             top = max(base + 0.1, min(top, room_h))
             cx, cy = dist * math.sin(az), dist * math.cos(az)
@@ -224,6 +295,15 @@ def render_plan(objects, room_w=4.0, room_d=5.0, width=512, height=640):
     line = 1.2 / scale
     ink = (30, 18, 10)
 
+    def disc(lo, hi, color, alpha=1.0):
+        d = np.hypot(x - (lo[0] + hi[0]) / 2, y - (lo[1] + hi[1]) / 2) - (hi[0] - lo[0]) / 2
+        img[d < 0] = img[d < 0] * (1 - alpha) + np.array(color) * alpha
+        img[np.abs(d) < line] = ink
+
+    def draw(obj, alpha=1.0):
+        shape = disc if is_round(obj["label"]) else rect
+        shape(obj["lo"], obj["hi"], obj["color"], alpha)
+
     def rect(lo, hi, color, alpha=1.0):
         d = np.maximum(np.maximum(lo[0] - x, x - hi[0]), np.maximum(lo[1] - y, y - hi[1]))
         img[d < 0] = img[d < 0] * (1 - alpha) + np.array(color) * alpha
@@ -232,14 +312,14 @@ def render_plan(objects, room_w=4.0, room_d=5.0, width=512, height=640):
     floor = [o for o in objects if o["kind"] not in ("door", "window", "wall")]
     floor.sort(key=lambda o: o["hi"][2])
     for obj in floor:
-        rect(obj["lo"], obj["hi"], obj["color"])
+        draw(obj)
     # Draw objects that a table top hides again, so they stay visible.
     for obj in floor:
         for top in floor:
             if top["kind"] == "surface" and obj is not top and obj["hi"][2] <= top["hi"][2] \
                     and obj["lo"][0] < top["hi"][0] and obj["hi"][0] > top["lo"][0] \
                     and obj["lo"][1] < top["hi"][1] and obj["hi"][1] > top["lo"][1]:
-                rect(obj["lo"], obj["hi"], obj["color"], 0.85)
+                draw(obj, 0.85)
                 break
     for obj in objects:
         lo, hi, wall = obj["lo"], obj["hi"], obj["wall"]

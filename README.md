@@ -8,6 +8,8 @@ These nodes make a top-down floor plan and a 360 degree line layout from one 360
 |---|---|
 | Setting Sheet Detect Prompt | Gives the text prompt for the vision model. |
 | Setting Sheet Layout | Changes the image boxes into room coordinates. It draws the plan and the 360 degree layout. |
+| Setting Sheet SAM Boxes | Changes SAM 3.1 boxes into the detections text. |
+| Setting Sheet Edge Mask | Makes a repaint mask for the objects that the reference frame cuts. |
 
 The nodes use only NumPy and PyTorch. ComfyUI includes these libraries. The nodes operate on the CPU. CUDA and OpenGL are not necessary.
 
@@ -28,6 +30,33 @@ For a container deployment, add the clone step to the image build. Then deploy t
 5. Set the maximum length to 1500. Set the sampling mode to off.
 6. Connect the generated text to `Setting Sheet Layout`.
 7. Set the room dimensions and the camera height.
+
+## Use SAM 3.1 for detection
+
+Use this method in place of the Qwen3-VL text steps.
+
+1. Load a SAM 3.1 checkpoint.
+2. Add one SAM 3 detect node for each object type. Examples are `stool` and `round table`.
+3. Connect the `bboxes` output to `Setting Sheet SAM Boxes`.
+4. Connect the image that you examined to the `image` input.
+5. Set the `label` to the object type.
+6. To add more object types, connect the `detections` output to the `previous` input of the next node.
+7. Connect the last `detections` output to `Setting Sheet Layout`.
+
+SAM 3.1 finds only the object types that you give to it.
+
+The plan draws labels with `round`, `stool`, `barrel`, `globe` or `basket` as circles.
+
+## Repaint objects that the frame cuts
+
+A reference image can show only a part of an object at its edge. An outpaint keeps that part, which can cause artifacts.
+
+1. Run a SAM 3 detect node on the reference image. Set `individual_masks` to on.
+2. Connect the `masks` output to `Setting Sheet Edge Mask`.
+3. Project the `repaint` mask to the 360 canvas together with the reference.
+4. Add the projected mask to the outpaint mask.
+
+The node selects each object that touches the frame. The full render then paints the complete object.
 
 ## Outputs
 
