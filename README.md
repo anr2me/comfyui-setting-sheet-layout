@@ -71,7 +71,21 @@ The node selects each object that touches the frame. The full render then paints
 
 - The centre of the image is north. The top of the plan is north.
 - `x` increases to the east. `y` increases to the north.
-- The camera is at the centre of the room.
+- The camera is at the centre of the room by default.
+
+## Move the camera
+
+Use this when the room is not the same depth in front of the camera and behind it.
+
+1. Estimate the distance to the front wall (F) and to the back wall (B).
+2. Set `room_depth` to F + B.
+3. Set `camera_y` to (B - F) / 2. A negative value moves the camera to the south.
+
+For the side walls, set `room_width` to L + R and set `camera_x` to (L - R) / 2.
+
+Set `show_camera` to on to draw the camera position on the plan.
+
+The node keeps the camera a minimum of 0.3 m from each wall.
 
 ## Limits
 

@@ -157,19 +157,35 @@ def classify(label):
     return ("floor", 0.4, (90 + h % 120, 90 + (h >> 8) % 120, 90 + (h >> 16) % 120))
 
 
-def wall_hit(az, half_w, half_d):
-    """Horizontal distance to the wall, and the wall name, for one direction."""
+def wall_hit(az, west, east, south, north):
+    """Distance from the camera to the wall, and the wall name, for one direction.
+
+    west, east, south and north are the camera distances to each wall.
+    """
     sx, sy = math.sin(az), math.cos(az)
-    tx = half_w / abs(sx) if abs(sx) > 1e-9 else math.inf
-    ty = half_d / abs(sy) if abs(sy) > 1e-9 else math.inf
+    tx = (east if sx > 0 else west) / abs(sx) if abs(sx) > 1e-9 else math.inf
+    ty = (north if sy > 0 else south) / abs(sy) if abs(sy) > 1e-9 else math.inf
     if tx < ty:
         return tx, "east" if sx > 0 else "west"
     return ty, "north" if sy > 0 else "south"
 
 
-def solve(detections, room_w=4.0, room_d=5.0, room_h=3.0, cam_h=1.6):
-    """Convert image boxes (0-1000) to room boxes in metres."""
-    hw, hd = room_w / 2, room_d / 2
+def camera_position(room_w, room_d, cam_x, cam_y, gap=0.3):
+    """Keep the camera inside the room."""
+    limit_x, limit_y = max(0.0, room_w / 2 - gap), max(0.0, room_d / 2 - gap)
+    return (max(-limit_x, min(cam_x, limit_x)), max(-limit_y, min(cam_y, limit_y)))
+
+
+def solve(detections, room_w=4.0, room_d=5.0, room_h=3.0, cam_h=1.6,
+          cam_x=0.0, cam_y=0.0):
+    """Convert image boxes (0-1000) to room boxes in metres.
+
+    cam_x and cam_y move the camera from the room centre (east and north).
+    """
+    cam_x, cam_y = camera_position(room_w, room_d, cam_x, cam_y)
+    # Work with the camera at (0, 0). Then move the results to room positions.
+    xmin, xmax = -room_w / 2 - cam_x, room_w / 2 - cam_x
+    ymin, ymax = -room_d / 2 - cam_y, room_d / 2 - cam_y
     objects, hosts = [], []
     ordered = sorted(detections, key=lambda d: classify(d[0])[0] == "item")
     for label, (x1, y1, x2, y2) in ordered:
@@ -178,7 +194,7 @@ def solve(detections, room_w=4.0, room_d=5.0, room_h=3.0, cam_h=1.6):
         span = min((x2 - x1) / 1000 * 2 * math.pi, 2.4)
         el_top = (0.5 - y1 / 1000) * math.pi
         el_bot = (0.5 - y2 / 1000) * math.pi
-        wall_d, wall = wall_hit(az, hw, hd)
+        wall_d, wall = wall_hit(az, -xmin, xmax, -ymin, ymax)
         base = 0.0
         # A box fully above eye level hangs on a wall (for example, a wall clock).
         if kind == "floor" and el_bot > 0.02:
@@ -189,13 +205,13 @@ def solve(detections, room_w=4.0, room_d=5.0, room_h=3.0, cam_h=1.6):
             z0 = 0.0 if kind == "door" else max(0.0, cam_h + dist * math.tan(el_bot))
             z1 = min(room_h, cam_h + dist * math.tan(el_top))
             along = dist * math.sin(az) if wall in ("north", "south") else dist * math.cos(az)
-            limit = hw if wall in ("north", "south") else hd
-            a0, a1 = max(-limit, along - width / 2), min(limit, along + width / 2)
+            low, high = (xmin, xmax) if wall in ("north", "south") else (ymin, ymax)
+            a0, a1 = max(low, along - width / 2), min(high, along + width / 2)
             if wall in ("north", "south"):
-                y = hd if wall == "north" else -hd
+                y = ymax if wall == "north" else ymin
                 lo, hi = (a0, y - 0.03, z0), (a1, y + 0.03, z1)
             else:
-                x = hw if wall == "east" else -hw
+                x = xmax if wall == "east" else xmin
                 lo, hi = (x - 0.03, a0, z0), (x + 0.03, a1, z1)
         else:
             if kind == "item":
@@ -224,10 +240,12 @@ def solve(detections, room_w=4.0, room_d=5.0, room_h=3.0, cam_h=1.6):
                 sx, sy = depth, width
             else:
                 sx, sy = width, depth
-            cx = max(-hw + sx / 2, min(cx, hw - sx / 2))
-            cy = max(-hd + sy / 2, min(cy, hd - sy / 2))
+            cx = max(xmin + sx / 2, min(cx, xmax - sx / 2))
+            cy = max(ymin + sy / 2, min(cy, ymax - sy / 2))
             lo = (cx - sx / 2, cy - sy / 2, base)
             hi = (cx + sx / 2, cy + sy / 2, top)
+        lo = (lo[0] + cam_x, lo[1] + cam_y, lo[2])
+        hi = (hi[0] + cam_x, hi[1] + cam_y, hi[2])
         obj = dict(label=label, kind=kind, color=color, lo=lo, hi=hi,
                    wall=wall, box=(x1, y1, x2, y2))
         objects.append(obj)
@@ -250,14 +268,15 @@ def parts(obj):
 
 
 def render_360(objects, room_w=4.0, room_d=5.0, room_h=3.0, cam_h=1.6,
-               width=1280, height=640):
+               width=1280, height=640, cam_x=0.0, cam_y=0.0):
     """White edges on black, in equirectangular projection. Image centre = north."""
     az = ((np.arange(width) + 0.5) / width - 0.5) * 2 * np.pi
     el = (0.5 - (np.arange(height) + 0.5) / height) * np.pi
     az, el = np.meshgrid(az, el)
     rd = np.stack([np.cos(el) * np.sin(az), np.cos(el) * np.cos(az), np.sin(el)], -1)
     rd[np.abs(rd) < 1e-9] = 1e-9
-    ro = np.array([0.0, 0.0, cam_h])
+    cam_x, cam_y = camera_position(room_w, room_d, cam_x, cam_y)
+    ro = np.array([cam_x, cam_y, cam_h])
     lo = np.array([-room_w / 2, -room_d / 2, 0.0])
     hi = np.array([room_w / 2, room_d / 2, room_h])
     exits = np.maximum((lo - ro) / rd, (hi - ro) / rd)
@@ -282,7 +301,8 @@ def render_360(objects, room_w=4.0, room_d=5.0, room_h=3.0, cam_h=1.6,
     return np.repeat((edge * 255).astype(np.uint8)[..., None], 3, -1)
 
 
-def render_plan(objects, room_w=4.0, room_d=5.0, width=512, height=640):
+def render_plan(objects, room_w=4.0, room_d=5.0, width=512, height=640,
+                camera=None):
     """Colored top-down plan. North is at the top."""
     scale = min(width / (room_w + 0.4), height / (room_d + 0.4))
     x = (np.arange(width) + 0.5 - width / 2) / scale
@@ -349,6 +369,13 @@ def render_plan(objects, room_w=4.0, room_d=5.0, width=512, height=640):
                 quad = (y <= hinge[1]) & ((x - wx) * inward >= 0)
             arc = np.abs(np.hypot(x - hinge[0], y - hinge[1]) - size) < line
             img[leaf | (arc & quad)] = ink
+    if camera is not None:
+        # A ring with a short line that points north (the image centre).
+        px, py = camera_position(room_w, room_d, *camera)
+        r = 6.0 / scale
+        ring = np.abs(np.hypot(x - px, y - py) - r) < line * 1.5
+        nose = (np.abs(x - px) < line * 1.5) & (y >= py + r) & (y < py + 2.2 * r)
+        img[ring | nose] = (235, 235, 235)
     return img.astype(np.uint8)
 
 
