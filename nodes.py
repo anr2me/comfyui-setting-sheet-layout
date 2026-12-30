@@ -113,13 +113,44 @@ class SettingSheetEdgeMask:
         return (torch.from_numpy(out.astype(np.float32)).unsqueeze(0),)
 
 
+class SettingSheetPanoramaView:
+    CATEGORY = "setting sheet"
+    FUNCTION = "run"
+    RETURN_TYPES = ("IMAGE",)
+    RETURN_NAMES = ("view",)
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        def number(value, low, high, step):
+            return ("FLOAT", {"default": value, "min": low, "max": high, "step": step})
+
+        def size(value):
+            return ("INT", {"default": value, "min": 64, "max": 4096, "step": 16})
+
+        return {"required": {
+            "panorama": ("IMAGE",),
+            "yaw": number(0.0, -180.0, 180.0, 1.0),
+            "pitch": number(0.0, -80.0, 80.0, 1.0),
+            "fov": number(75.0, 20.0, 120.0, 1.0),
+            "width": size(1280),
+            "height": size(720),
+        }}
+
+    def run(self, panorama, yaw, pitch, fov, width, height):
+        views = [layout.camera_view(image.cpu().numpy(), yaw, pitch, fov, width, height)
+                 for image in panorama]
+        return (torch.from_numpy(np.stack(views)),)
+
+
 NODE_CLASS_MAPPINGS = {
+    "SettingSheetPanoramaView": SettingSheetPanoramaView,
     "SettingSheetSamBoxes": SettingSheetSamBoxes,
     "SettingSheetEdgeMask": SettingSheetEdgeMask,
     "SettingSheetDetectPrompt": SettingSheetDetectPrompt,
     "SettingSheetLayout": SettingSheetLayout,
 }
 NODE_DISPLAY_NAME_MAPPINGS = {
+    "SettingSheetPanoramaView": "Setting Sheet Panorama View",
     "SettingSheetSamBoxes": "Setting Sheet SAM Boxes",
     "SettingSheetEdgeMask": "Setting Sheet Edge Mask",
     "SettingSheetDetectPrompt": "Setting Sheet Detect Prompt",

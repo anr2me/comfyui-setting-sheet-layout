@@ -10,6 +10,7 @@ These nodes make a top-down floor plan and a 360 degree line layout from one 360
 | Setting Sheet Layout | Changes the image boxes into room coordinates. It draws the plan and the 360 degree layout. |
 | Setting Sheet SAM Boxes | Changes SAM 3.1 boxes into the detections text. |
 | Setting Sheet Edge Mask | Makes a repaint mask for the objects that the reference frame cuts. |
+| Setting Sheet Panorama View | Makes a normal camera view from a 360 degree image. |
 
 The nodes use only NumPy and PyTorch. ComfyUI includes these libraries. The nodes operate on the CPU. CUDA and OpenGL are not necessary.
 
@@ -57,6 +58,21 @@ A reference image can show only a part of an object at its edge. An outpaint kee
 4. Add the projected mask to the outpaint mask.
 
 The node selects each object that touches the frame. The full render then paints the complete object.
+
+## Make camera views
+
+Use a camera view as a reference image for a video model.
+
+1. Connect the panorama to `Setting Sheet Panorama View`.
+2. Set `yaw` to the view direction. 0 is the image centre. 90 is east. -90 is west. 180 is behind.
+3. Set `pitch`. A positive value looks up.
+4. Set `fov`, the horizontal field of view. A small value zooms in.
+5. Set `width` and `height`.
+
+For more views, add one node for each view.
+
+A view cannot show more detail than the panorama. A view with `fov` 75 uses
+approximately 427 columns of a 2048 pixel wide panorama.
 
 ## Outputs
 

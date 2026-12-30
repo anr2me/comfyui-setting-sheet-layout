@@ -397,3 +397,33 @@ def describe(objects):
         where = ["far left", "left", "center", "right", "far right"][min(4, int(u * 5))]
         names.append("%s: %s" % (where, o["label"]))
     return "; ".join(names)
+
+
+def camera_view(pano, yaw=0.0, pitch=0.0, fov=75.0, width=1280, height=720):
+    """Make a normal (rectilinear) view from an equirectangular image.
+
+    pano: (rows, columns, channels) array. yaw: degrees to the east of the image
+    centre. pitch: degrees up. fov: horizontal field of view in degrees.
+    """
+    rows, cols = pano.shape[:2]
+    f = (width / 2) / math.tan(math.radians(fov) / 2)
+    x = (np.arange(width) + 0.5 - width / 2) / f
+    y = (height / 2 - np.arange(height) - 0.5) / f
+    x, y = np.meshgrid(x, y)
+    p, a = math.radians(pitch), math.radians(yaw)
+    # Camera ray (right x, forward 1, up y): tilt first, then turn.
+    forward = math.cos(p) - y * math.sin(p)
+    up = math.sin(p) + y * math.cos(p)
+    east = x * math.cos(a) + forward * math.sin(a)
+    north = forward * math.cos(a) - x * math.sin(a)
+    az = np.arctan2(east, north)
+    el = np.arctan2(up, np.hypot(east, north))
+    u = (az / (2 * math.pi) + 0.5) * cols - 0.5
+    v = np.clip((0.5 - el / math.pi) * rows - 0.5, 0, rows - 1)
+    u0, v0 = np.floor(u).astype(int), np.floor(v).astype(int)
+    du, dv = (u - u0)[..., None], (v - v0)[..., None]
+    u1, u0 = (u0 + 1) % cols, u0 % cols  # The left and right edges join.
+    v1 = np.minimum(v0 + 1, rows - 1)
+    top = pano[v0, u0] * (1 - du) + pano[v0, u1] * du
+    bottom = pano[v1, u0] * (1 - du) + pano[v1, u1] * du
+    return (top * (1 - dv) + bottom * dv).astype(pano.dtype)
