@@ -1,6 +1,6 @@
 # ComfyUI Setting Sheet Layout
 
-These nodes make a top-down floor plan and a 360 degree line layout from one 360 degree image of a room.
+These nodes make a top-down floor plan and a 360 degree line layout from one 360 degree image of a room, or a normal camera view from 360 degree panorama view.
 
 ## Nodes
 
