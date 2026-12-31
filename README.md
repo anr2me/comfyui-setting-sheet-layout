@@ -25,12 +25,14 @@ For a container deployment, add the clone step to the image build. Then deploy t
 ## Connect the nodes
 
 1. Add a `Load Image` node. Load a 360 degree equirectangular image (2:1).
-2. Add a `Load CLIP` node. Select a Qwen3-VL 8B text encoder.
+2. Add a `Load CLIP` node. Select a vision model (ie. Qwen3.5 9B or Qwen3-VL 8B text encoder).
 3. Add a `Generate Text` (`TextGenerate`) node. Connect the CLIP and the image.
 4. Connect `Setting Sheet Detect Prompt` to the `prompt` input.
 5. Set the maximum length to 1500. Set the sampling mode to off.
 6. Connect the generated text to `Setting Sheet Layout`.
 7. Set the room dimensions and the camera height.
+
+**Note:** Qwen3-VL 8B might stuck with loop issue quite often.
 
 ## Use SAM 3.1 for detection
 
